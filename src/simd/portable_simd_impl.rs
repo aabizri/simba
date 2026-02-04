@@ -48,195 +48,230 @@ macro_rules! ident_to_value (
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Simd<N>(pub N);
 
-macro_rules! impl_bool_simd (
-    ($($t: ty, $lanes: literal, $($i: ident),*;)*) => {$(
-        impl fmt::Display for Simd<$t> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                if Self::LANES == 1 {
-                    return self.extract(0).fmt(f);
-                }
-
-                write!(f, "({}", self.extract(0))?;
-
-                // Suppress warning for single-lanes values.
-                #[allow(clippy::reversed_empty_ranges)]
-                for i in 1..Self::LANES {
-                    write!(f, ", {}", self.extract(i))?;
-                }
-
-                write!(f, ")")
-            }
+impl<T, const L: usize> fmt::Display for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement + core::fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if L == 1 {
+            return self.0.test(0).fmt(f);
         }
 
-        impl Simd<$t> {
+        write!(f, "({}", self.0.test(0))?;
+
+        // Suppress warning for single-lanes values.
+        #[allow(clippy::reversed_empty_ranges)]
+        for i in 1..L {
+            write!(f, ", {}", self.0.test(i))?;
+        }
+
+        write!(f, ")")
+    }
+}
+
+impl<T, const L: usize> PrimitiveSimdValue for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement + SimdValue<Element = T, SimdBool = bool>,
+    Simd<portable_simd::Mask<T::Mask, L>>: SimdBool,
+{
+}
+
+impl<T, const L: usize> SimdValue for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement + SimdValue<Element = T, SimdBool = bool>,
+    Simd<portable_simd::Mask<T::Mask, L>>: SimdBool,
+{
+    const LANES: usize = L;
+    type Element = bool;
+    type SimdBool = Self;
+
+    #[inline(always)]
+    fn splat(val: Self::Element) -> Self {
+        Simd(portable_simd::Mask::splat(val))
+    }
+
+    #[inline(always)]
+    fn extract(&self, i: usize) -> Self::Element {
+        self.0.test(i)
+    }
+
+    #[inline(always)]
+    unsafe fn extract_unchecked(&self, i: usize) -> Self::Element {
+        self.0.test_unchecked(i)
+    }
+
+    #[inline(always)]
+    fn replace(&mut self, i: usize, val: Self::Element) {
+        self.0.set(i, val)
+    }
+
+    #[inline(always)]
+    unsafe fn replace_unchecked(&mut self, i: usize, val: Self::Element) {
+        self.0.set_unchecked(i, val)
+    }
+
+    #[inline(always)]
+    fn select(self, cond: Self::SimdBool, other: Self) -> Self {
+        let x = cond.0.select(self.0.to_simd(), other.0.to_simd());
+        Self(portable_simd::Mask::from_simd(x))
+    }
+}
+
+impl<T, const L: usize> From<[bool; L]> for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+{
+    #[inline(always)]
+    fn from(vals: [bool; L]) -> Self {
+        ident_to_value!();
+        Simd(portable_simd::Mask::from_array(vals))
+    }
+}
+
+impl<T, const L: usize> Not for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+{
+    type Output = Self;
+
+    #[inline(always)]
+    fn not(self) -> Self {
+        Self(!self.0)
+    }
+}
+
+impl<T, const L: usize> BitAnd<Simd<portable_simd::Mask<T, L>>> for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+{
+    type Output = Self;
+    #[inline(always)]
+    fn bitand(self, rhs: Self) -> Self {
+        Simd(self.0.bitand(rhs.0))
+    }
+}
+
+impl<T, const L: usize> BitOr<Simd<portable_simd::Mask<T, L>>> for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+{
+    type Output = Self;
+    #[inline(always)]
+    fn bitor(self, rhs: Self) -> Self {
+        Simd(self.0.bitor(rhs.0))
+    }
+}
+
+impl<T, const L: usize> BitXor<Simd<portable_simd::Mask<T, L>>> for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+{
+    type Output = Self;
+    #[inline(always)]
+    fn bitxor(self, rhs: Self) -> Self {
+        Simd(self.0.bitxor(rhs.0))
+    }
+}
+
+impl<T, const L: usize> SimdBool for Simd<portable_simd::Mask<T, L>>
+where
+    T: portable_simd::MaskElement,
+    // Required for the reduction operations
+    portable_simd::Simd<T, L>: portable_simd::num::SimdInt<Scalar = T>,
+{
+    #[inline(always)]
+    fn bitmask(self) -> u64 {
+        self.0.to_bitmask()
+    }
+
+    #[inline(always)]
+    fn and(self) -> bool {
+        !self.0.to_simd().reduce_and().eq(T::FALSE)
+    }
+
+    #[inline(always)]
+    fn or(self) -> bool {
+        !self.0.to_simd().reduce_or().eq(T::FALSE)
+    }
+
+    #[inline(always)]
+    fn xor(self) -> bool {
+        !self.0.to_simd().reduce_xor().eq(T::FALSE)
+    }
+
+    #[inline(always)]
+    fn all(self) -> bool {
+        self.0.all()
+    }
+
+    #[inline(always)]
+    fn any(self) -> bool {
+        self.0.any()
+    }
+
+    #[inline(always)]
+    fn none(self) -> bool {
+        !self.0.any()
+    }
+
+    #[inline(always)]
+    fn if_else<Res: SimdValue<SimdBool = Self>>(
+        self,
+        if_value: impl FnOnce() -> Res,
+        else_value: impl FnOnce() -> Res,
+    ) -> Res {
+        let a = if_value();
+        let b = else_value();
+        a.select(self, b)
+    }
+
+    #[inline(always)]
+    fn if_else2<Res: SimdValue<SimdBool = Self>>(
+        self,
+        if_value: impl FnOnce() -> Res,
+        else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
+        else_value: impl FnOnce() -> Res,
+    ) -> Res {
+        let a = if_value();
+        let b = else_if.1();
+        let c = else_value();
+
+        let cond_a = self;
+        let cond_b = else_if.0();
+
+        a.select(cond_a, b.select(cond_b, c))
+    }
+
+    #[inline(always)]
+    fn if_else3<Res: SimdValue<SimdBool = Self>>(
+        self,
+        if_value: impl FnOnce() -> Res,
+        else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
+        else_else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
+        else_value: impl FnOnce() -> Res,
+    ) -> Res {
+        let a = if_value();
+        let b = else_if.1();
+        let c = else_else_if.1();
+        let d = else_value();
+
+        let cond_a = self;
+        let cond_b = else_if.0();
+        let cond_c = else_else_if.0();
+
+        a.select(cond_a, b.select(cond_b, c.select(cond_c, d)))
+    }
+}
+
+/// Implements a ::new() constructor for a given amount of lanes
+macro_rules! impl_bool_simd (
+    ($($lanes: literal, $($i: ident),*;)*) => {$(
+        impl<T> Simd<portable_simd::Mask<T, $lanes>>
+        where
+            T: portable_simd::MaskElement {
             #[inline]
             pub fn new($($i: bool),*) -> Self {
-                Simd(<$t>::from_array([$($i),*]))
-            }
-        }
-
-        impl PrimitiveSimdValue for Simd<$t> {}
-
-        impl SimdValue for Simd<$t> {
-            const LANES: usize = $lanes;
-            type Element = bool;
-            type SimdBool = Simd<$t>;
-
-            #[inline(always)]
-            fn splat(val: Self::Element) -> Self {
-                Simd(<$t>::splat(val))
-            }
-
-            #[inline(always)]
-            fn extract(&self, i: usize) -> Self::Element {
-                self.0.test(i)
-            }
-
-            #[inline(always)]
-            unsafe fn extract_unchecked(&self, i: usize) -> Self::Element {
-                self.0.test_unchecked(i)
-            }
-
-            #[inline(always)]
-            fn replace(&mut self, i: usize, val: Self::Element) {
-                self.0.set(i, val)
-            }
-
-            #[inline(always)]
-            unsafe fn replace_unchecked(&mut self, i: usize, val: Self::Element) {
-                self.0.set_unchecked(i, val)
-            }
-
-            #[inline(always)]
-            fn select(self, cond: Self::SimdBool, other: Self) -> Self {
-                let x = cond.0.select(self.0.to_simd(), other.0.to_simd());
-                Self(<$t>::from_simd(x))
-            }
-        }
-
-        impl From<[bool; $lanes]> for Simd<$t> {
-            #[inline(always)]
-            fn from(vals: [bool; $lanes]) -> Self {
-                ident_to_value!();
-                Simd(<$t>::from_array(vals))
-            }
-        }
-
-        impl Not for Simd<$t> {
-            type Output = Self;
-
-            #[inline(always)]
-            fn not(self) -> Self {
-                Self(!self.0)
-            }
-        }
-
-        impl BitAnd<Simd<$t>> for Simd<$t> {
-            type Output = Self;
-            #[inline(always)]
-            fn bitand(self, rhs: Self) -> Self {
-                Simd(self.0.bitand(rhs.0))
-            }
-        }
-
-        impl BitOr<Simd<$t>> for Simd<$t> {
-            type Output = Self;
-            #[inline(always)]
-            fn bitor(self, rhs: Self) -> Self {
-                Simd(self.0.bitor(rhs.0))
-            }
-        }
-
-        impl BitXor<Simd<$t>> for Simd<$t> {
-            type Output = Self;
-            #[inline(always)]
-            fn bitxor(self, rhs: Self) -> Self {
-                Simd(self.0.bitxor(rhs.0))
-            }
-        }
-
-        impl SimdBool for Simd<$t> {
-            #[inline(always)]
-            fn bitmask(self) -> u64 {
-                self.0.to_bitmask() as u64
-            }
-
-            #[inline(always)]
-            fn and(self) -> bool {
-                self.0.to_simd().reduce_and() != 0
-            }
-
-            #[inline(always)]
-            fn or(self) -> bool {
-                self.0.to_simd().reduce_or() != 0
-            }
-
-            #[inline(always)]
-            fn xor(self) -> bool {
-                self.0.to_simd().reduce_xor() != 0
-            }
-
-            #[inline(always)]
-            fn all(self) -> bool {
-                self.0.all()
-            }
-
-            #[inline(always)]
-            fn any(self) -> bool {
-                self.0.any()
-            }
-
-            #[inline(always)]
-            fn none(self) -> bool {
-                !self.0.any()
-            }
-
-            #[inline(always)]
-            fn if_else<Res: SimdValue<SimdBool = Self>>(
-                self,
-                if_value: impl FnOnce() -> Res,
-                else_value: impl FnOnce() -> Res,
-            ) -> Res {
-                let a = if_value();
-                let b = else_value();
-                a.select(self, b)
-            }
-
-            #[inline(always)]
-            fn if_else2<Res: SimdValue<SimdBool = Self>>(
-                self,
-                if_value: impl FnOnce() -> Res,
-                else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
-                else_value: impl FnOnce() -> Res,
-            ) -> Res {
-                let a = if_value();
-                let b = else_if.1();
-                let c = else_value();
-
-                let cond_a = self;
-                let cond_b = else_if.0();
-
-                a.select(cond_a, b.select(cond_b, c))
-            }
-
-            #[inline(always)]
-            fn if_else3<Res: SimdValue<SimdBool = Self>>(
-                self,
-                if_value: impl FnOnce() -> Res,
-                else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
-                else_else_if: (impl FnOnce() -> Self, impl FnOnce() -> Res),
-                else_value: impl FnOnce() -> Res,
-            ) -> Res {
-                let a = if_value();
-                let b = else_if.1();
-                let c = else_else_if.1();
-                let d = else_value();
-
-                let cond_a = self;
-                let cond_b = else_if.0();
-                let cond_c = else_else_if.0();
-
-                a.select(cond_a, b.select(cond_b, c.select(cond_c, d)))
+                Simd(portable_simd::Mask::from_array([$($i),*]))
             }
         }
     )*}
@@ -271,26 +306,77 @@ impl_scalar_subset_of_simd!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, 
 #[cfg(feature = "decimal")]
 impl_scalar_subset_of_simd!(d128);
 
-macro_rules! impl_simd_value (
-    ($($t: ty, $elt: ty, $bool: ty, $($i: ident),*;)*) => ($(
-        impl fmt::Display for Simd<$t> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                if Self::LANES == 1 {
-                    return self.extract(0).fmt(f);
-                }
-
-                write!(f, "({}", self.extract(0))?;
-
-                // Suppress warning for single-lanes values.
-                #[allow(clippy::reversed_empty_ranges)]
-                for i in 1..Self::LANES {
-                    write!(f, ", {}", self.extract(i))?;
-                }
-
-                write!(f, ")")
-            }
+impl<T, const L: usize> fmt::Display for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + core::fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if L == 1 {
+            return self.0[0].fmt(f);
         }
 
+        write!(f, "({}", self.0[0])?;
+
+        // Suppress warning for single-lanes values.
+        #[allow(clippy::reversed_empty_ranges)]
+        for i in 1..L {
+            write!(f, ", {}", self.0[i])?;
+        }
+
+        write!(f, ")")
+    }
+}
+
+impl<T, const L: usize> PrimitiveSimdValue for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + SimdValue<Element = T, SimdBool = bool>,
+    Simd<portable_simd::Mask<T::Mask, L>>: SimdBool,
+{
+}
+
+impl<T, const L: usize> SimdValue for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + SimdValue<Element = T, SimdBool = bool>,
+    Simd<portable_simd::Mask<T::Mask, L>>: SimdBool,
+{
+    const LANES: usize = L;
+
+    type Element = T;
+    type SimdBool = Simd<portable_simd::Mask<T::Mask, L>>;
+
+    #[inline(always)]
+    fn splat(val: Self::Element) -> Self {
+        Simd(portable_simd::Simd::splat(val))
+    }
+
+    #[inline(always)]
+    fn extract(&self, i: usize) -> Self::Element {
+        self.0[i]
+    }
+
+    #[inline(always)]
+    unsafe fn extract_unchecked(&self, i: usize) -> Self::Element {
+        self.0[i]
+    }
+
+    #[inline(always)]
+    fn replace(&mut self, i: usize, val: Self::Element) {
+        self.0[i] = val;
+    }
+
+    #[inline(always)]
+    unsafe fn replace_unchecked(&mut self, i: usize, val: Self::Element) {
+        self.0[i] = val;
+    }
+
+    #[inline(always)]
+    fn select(self, cond: Self::SimdBool, other: Self) -> Self {
+        Self(cond.0.select(self.0, other.0))
+    }
+}
+
+macro_rules! impl_simd_value (
+    ($($t: ty, $elt: ty, $bool: ty, $($i: ident),*;)*) => ($(
         impl Simd<$t> {
             pub const ZERO: Self = Simd(<$t>::from_array([0 as $elt; <$t>::LEN]));
             pub const ONE: Self = Simd(<$t>::from_array([1 as $elt; <$t>::LEN]));
@@ -300,271 +386,317 @@ macro_rules! impl_simd_value (
                 Simd(<$t>::from_array([$($i),*]))
             }
         }
-
-        impl PrimitiveSimdValue for Simd<$t> {}
-
-        impl SimdValue for Simd<$t> {
-            const LANES: usize = <$t>::LEN;
-            type Element = $elt;
-            type SimdBool = $bool;
-
-            #[inline(always)]
-            fn splat(val: Self::Element) -> Self {
-                Simd(<$t>::splat(val))
-            }
-
-            #[inline(always)]
-            fn extract(&self, i: usize) -> Self::Element {
-                self.0[i]
-            }
-
-            #[inline(always)]
-            unsafe fn extract_unchecked(&self, i: usize) -> Self::Element {
-                self.0[i]
-            }
-
-            #[inline(always)]
-            fn replace(&mut self, i: usize, val: Self::Element) {
-                self.0[i] = val;
-            }
-
-            #[inline(always)]
-            unsafe fn replace_unchecked(&mut self, i: usize, val: Self::Element) {
-                self.0[i] = val;
-            }
-
-            #[inline(always)]
-            fn select(self, cond: Self::SimdBool, other: Self) -> Self {
-                Self(cond.0.select(self.0, other.0))
-            }
-        }
     )*)
 );
 
-macro_rules! impl_uint_simd (
-    ($($t: ty, $elt: ty, $bool: ty, $($i: ident),*;)*) => ($(
-        impl_simd_value!($t, $elt, $bool $(, $i)*;);
+impl<T, const L: usize> Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+{
+    /// Instantiates a new vector with the values of the `slice`.
+    ///
+    /// # Panics
+    ///
+    /// If `slice.len() < Self::LANES`.
+    #[inline]
+    pub fn from_slice_unaligned(slice: &[T]) -> Self {
+        Simd(portable_simd::Simd::from_slice(slice))
+    }
+}
 
-        impl Simd<$t> {
-            /// Instantiates a new vector with the values of the `slice`.
-            ///
-            /// # Panics
-            ///
-            /// If `slice.len() < Self::LANES`.
-            #[inline]
-            pub fn from_slice_unaligned(slice: &[$elt]) -> Self {
-                Simd(<$t>::from_slice(slice))
-            }
-        }
+impl<T, const L: usize> From<[T; L]> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+{
+    #[inline(always)]
+    fn from(vals: [T; L]) -> Self {
+        Simd(portable_simd::Simd::from(vals))
+    }
+}
 
-        impl From<[$elt; <$t>::LEN]> for Simd<$t> {
-            #[inline(always)]
-            fn from(vals: [$elt; <$t>::LEN]) -> Self {
-                Simd(<$t>::from(vals))
-            }
-        }
+impl<T, const L: usize> From<Simd<portable_simd::Simd<T, L>>> for [T; L]
+where
+    T: portable_simd::SimdElement,
+{
+    #[inline(always)]
+    fn from(val: Simd<portable_simd::Simd<T, L>>) -> [T; L] {
+        val.0.to_array()
+    }
+}
 
-        impl From<Simd<$t>> for [$elt; <$t>::LEN] {
-            #[inline(always)]
-            fn from(val: Simd<$t>) -> [$elt; <$t>::LEN] {
-                val.0.to_array()
-            }
-        }
+impl<T, const L: usize> SubsetOf<Simd<portable_simd::Simd<T, L>>>
+    for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+{
+    #[inline(always)]
+    fn to_superset(&self) -> Self {
+        *self
+    }
 
-        impl SubsetOf<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn to_superset(&self) -> Self {
-                *self
-            }
+    #[inline(always)]
+    fn from_superset(element: &Self) -> Option<Self> {
+        Some(*element)
+    }
 
-            #[inline(always)]
-            fn from_superset(element: &Self) -> Option<Self> {
-                Some(*element)
-            }
+    #[inline(always)]
+    fn from_superset_unchecked(element: &Self) -> Self {
+        *element
+    }
 
-            #[inline(always)]
-            fn from_superset_unchecked(element: &Self) -> Self {
-                *element
-            }
+    #[inline(always)]
+    fn is_in_subset(_: &Self) -> bool {
+        true
+    }
+}
 
-            #[inline(always)]
-            fn is_in_subset(_: &Self) -> bool {
-                true
-            }
-        }
+impl<T, const L: usize> Num for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + Num,
+    Self: Add<Output = Self>
+        + Sub<Output = Self>
+        + Mul<Output = Self>
+        + Rem<Output = Self>
+        + Div<Output = Self>,
+{
+    type FromStrRadixErr = <T as Num>::FromStrRadixErr;
 
-        impl Num for Simd<$t> {
-            type FromStrRadixErr = <$elt as Num>::FromStrRadixErr;
+    #[inline(always)]
+    fn from_str_radix(str: &str, radix: u32) -> Result<Self, Self::FromStrRadixErr> {
+        <T>::from_str_radix(str, radix).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
+}
 
-            #[inline(always)]
-            fn from_str_radix(str: &str, radix: u32) -> Result<Self, Self::FromStrRadixErr> {
-                <$elt>::from_str_radix(str, radix).map(Self::splat)
-            }
-        }
+impl<T, const L: usize> FromPrimitive for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + FromPrimitive,
+{
+    #[inline(always)]
+    fn from_i64(n: i64) -> Option<Self> {
+        <T>::from_i64(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-        impl FromPrimitive for Simd<$t> {
-            #[inline(always)]
-            fn from_i64(n: i64) -> Option<Self> {
-                <$elt>::from_i64(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_u64(n: u64) -> Option<Self> {
+        <T>::from_u64(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_u64(n: u64) -> Option<Self> {
-                <$elt>::from_u64(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_isize(n: isize) -> Option<Self> {
+        <T>::from_isize(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_isize(n: isize) -> Option<Self>  {
-                <$elt>::from_isize(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_i8(n: i8) -> Option<Self> {
+        <T>::from_i8(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_i8(n: i8) -> Option<Self>  {
-                <$elt>::from_i8(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_i16(n: i16) -> Option<Self> {
+        <T>::from_i16(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_i16(n: i16) -> Option<Self>  {
-                <$elt>::from_i16(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_i32(n: i32) -> Option<Self> {
+        <T>::from_i32(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_i32(n: i32) -> Option<Self>  {
-                <$elt>::from_i32(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_usize(n: usize) -> Option<Self> {
+        <T>::from_usize(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_usize(n: usize) -> Option<Self>  {
-                <$elt>::from_usize(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_u8(n: u8) -> Option<Self> {
+        <T>::from_u8(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_u8(n: u8) -> Option<Self>  {
-                <$elt>::from_u8(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_u16(n: u16) -> Option<Self> {
+        <T>::from_u16(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_u16(n: u16) -> Option<Self>  {
-                <$elt>::from_u16(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_u32(n: u32) -> Option<Self> {
+        <T>::from_u32(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_u32(n: u32) -> Option<Self>  {
-                <$elt>::from_u32(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_f32(n: f32) -> Option<Self> {
+        <T>::from_f32(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
 
-            #[inline(always)]
-            fn from_f32(n: f32) -> Option<Self>  {
-                <$elt>::from_f32(n).map(Self::splat)
-            }
+    #[inline(always)]
+    fn from_f64(n: f64) -> Option<Self> {
+        <T>::from_f64(n).map(|v| Self(portable_simd::Simd::splat(v)))
+    }
+}
 
-            #[inline(always)]
-            fn from_f64(n: f64) -> Option<Self>  {
-                <$elt>::from_f64(n).map(Self::splat)
-            }
-        }
+impl<T, const L: usize> Zero for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + Zero,
+    portable_simd::Simd<T, L>: core::cmp::PartialEq,
+    Self: Add<Output = Self>,
+{
+    #[inline(always)]
+    fn zero() -> Self {
+        Simd(portable_simd::Simd::splat(T::zero()))
+    }
 
+    #[inline(always)]
+    fn is_zero(&self) -> bool {
+        *self == Self::zero()
+    }
+}
 
-        impl Zero for Simd<$t> {
-            #[inline(always)]
-            fn zero() -> Self {
-                Simd(<$t>::splat(<$elt>::zero()))
-            }
+impl<T, const L: usize> One for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement + One,
+    Self: Mul<Output = Self>,
+{
+    #[inline(always)]
+    fn one() -> Self {
+        Simd(portable_simd::Simd::splat(T::one()))
+    }
+}
 
-            #[inline(always)]
-            fn is_zero(&self) -> bool {
-                *self == Self::zero()
-            }
-        }
+impl<T, const L: usize> Add<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::Add<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-        impl One for Simd<$t> {
-            #[inline(always)]
-            fn one() -> Self {
-                Simd(<$t>::splat(<$elt>::one()))
-            }
-        }
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
 
-        impl Add<Simd<$t>> for Simd<$t> {
-            type Output = Self;
+impl<T, const L: usize> Sub<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::Sub<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-            #[inline(always)]
-            fn add(self, rhs: Self) -> Self {
-                Self(self.0 + rhs.0)
-            }
-        }
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.0)
+    }
+}
 
-        impl Sub<Simd<$t>> for Simd<$t> {
-            type Output = Self;
+impl<T, const L: usize> Mul<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::Mul<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-            #[inline(always)]
-            fn sub(self, rhs: Self) -> Self {
-                Self(self.0 - rhs.0)
-            }
-        }
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        Self(self.0 * rhs.0)
+    }
+}
 
-        impl Mul<Simd<$t>> for Simd<$t> {
-            type Output = Self;
+impl<T, const L: usize> Div<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::Div<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-            #[inline(always)]
-            fn mul(self, rhs: Self) -> Self {
-                Self(self.0 * rhs.0)
-            }
-        }
+    #[inline(always)]
+    fn div(self, rhs: Self) -> Self {
+        Self(self.0 / rhs.0)
+    }
+}
 
-        impl Div<Simd<$t>> for Simd<$t> {
-            type Output = Self;
+impl<T, const L: usize> Rem<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::Rem<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-            #[inline(always)]
-            fn div(self, rhs: Self) -> Self {
-                Self(self.0 / rhs.0)
-            }
-        }
+    #[inline(always)]
+    fn rem(self, rhs: Self) -> Self {
+        Self(self.0 % rhs.0)
+    }
+}
 
-        impl Rem<Simd<$t>> for Simd<$t> {
-            type Output = Self;
+impl<T, const L: usize> AddAssign<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::AddAssign,
+{
+    #[inline(always)]
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 += rhs.0
+    }
+}
 
-            #[inline(always)]
-            fn rem(self, rhs: Self) -> Self {
-                Self(self.0 % rhs.0)
-            }
-        }
+impl<T, const L: usize> SubAssign<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::SubAssign,
+{
+    #[inline(always)]
+    fn sub_assign(&mut self, rhs: Self) {
+        self.0 -= rhs.0
+    }
+}
 
-        impl AddAssign<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn add_assign(&mut self, rhs: Self) {
-                self.0 += rhs.0
-            }
-        }
+impl<T, const L: usize> DivAssign<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::DivAssign,
+{
+    #[inline(always)]
+    fn div_assign(&mut self, rhs: Self) {
+        self.0 /= rhs.0
+    }
+}
 
-        impl SubAssign<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn sub_assign(&mut self, rhs: Self) {
-                self.0 -= rhs.0
-            }
-        }
+impl<T, const L: usize> MulAssign<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::MulAssign,
+{
+    #[inline(always)]
+    fn mul_assign(&mut self, rhs: Self) {
+        self.0 *= rhs.0
+    }
+}
 
-        impl DivAssign<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn div_assign(&mut self, rhs: Self) {
-                self.0 /= rhs.0
-            }
-        }
+impl<T, const L: usize> RemAssign<Self> for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: core::ops::RemAssign,
+{
+    #[inline(always)]
+    fn rem_assign(&mut self, rhs: Self) {
+        self.0 %= rhs.0
+    }
+}
 
-        impl MulAssign<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn mul_assign(&mut self, rhs: Self) {
-                self.0 *= rhs.0
-            }
-        }
+impl<T, const L: usize> Neg for Simd<portable_simd::Simd<T, L>>
+where
+    T: portable_simd::SimdElement,
+    portable_simd::Simd<T, L>: Neg<Output = portable_simd::Simd<T, L>>,
+{
+    type Output = Self;
 
-        impl RemAssign<Simd<$t>> for Simd<$t> {
-            #[inline(always)]
-            fn rem_assign(&mut self, rhs: Self) {
-                self.0 %= rhs.0
-            }
-        }
+    #[inline(always)]
+    fn neg(self) -> Self {
+        Self(-self.0)
+    }
+}
 
-        impl SimdPartialOrd for Simd<$t> {
+macro_rules! impl_partial_ord_simd (
+    ($($elt: ty;)*) => ($(
+        impl<const L: usize> SimdPartialOrd for Simd<portable_simd::Simd<$elt, L>>
+        {
             #[inline(always)]
             fn simd_gt(self, other: Self) -> Self::SimdBool {
                 Simd(self.0.simd_gt(other.0))
@@ -599,6 +731,7 @@ macro_rules! impl_uint_simd (
             fn simd_max(self, other: Self) -> Self {
                 Simd(self.0.simd_max(other.0))
             }
+
             #[inline(always)]
             fn simd_min(self, other: Self) -> Self {
                 Simd(self.0.simd_min(other.0))
@@ -619,46 +752,17 @@ macro_rules! impl_uint_simd (
                 self.0.reduce_max()
             }
         }
-
-//        impl MeetSemilattice for Simd<$t> {
-//            #[inline(always)]
-//            fn meet(&self, other: &Self) -> Self {
-//                Simd(self.0.min(other.0))
-//            }
-//        }
-//
-//        impl JoinSemilattice for Simd<$t> {
-//            #[inline(always)]
-//            fn join(&self, other: &Self) -> Self {
-//                Simd(self.0.max(other.0))
-//            }
-//        }
     )*)
 );
 
-macro_rules! impl_int_simd (
-    ($($t: ty, $elt: ty, $bool: ty, $($i: ident),*;)*) => ($(
-        impl_uint_simd!($t, $elt, $bool $(, $i)*;);
-
-        impl Neg for Simd<$t> {
-            type Output = Self;
-
-            #[inline(always)]
-            fn neg(self) -> Self {
-                Self(-self.0)
-            }
-        }
-    )*)
+impl_partial_ord_simd!(
+    u8; u16; u32; u64; usize; i8; i16; i32; i64; isize; f32; f64;
 );
 
-macro_rules! impl_float_simd (
-    ($($t: ty, $elt: ident, $int: ty, $bool: ty, $($i: ident),*;)*) => ($(
-        impl_int_simd!($t, $elt, $bool $(, $i)*;);
-
-        // TODO: this should be part of impl_int_simd
-        // but those methods do not seem to be implemented
-        // by portable_simd for integers.
-        impl SimdSigned for Simd<$t> {
+macro_rules! impl_signed_simd (
+    ($($elt: ty;)*) => ($(
+        impl<const L: usize> SimdSigned for Simd<portable_simd::Simd<$elt, L>>
+        {
             #[inline(always)]
             fn simd_abs(&self) -> Self {
                 Simd(self.0.abs())
@@ -689,10 +793,19 @@ macro_rules! impl_float_simd (
                 self.simd_lt(Self::zero())
             }
         }
+    )*)
+);
 
-        impl Field for Simd<$t> {}
+impl_signed_simd!(
+    i8; i16; i32; i64; isize; f32; f64;
+);
 
-        impl SimdRealField for Simd<$t> {
+macro_rules! impl_float_simd(
+    ($($elt: ident;)*) => ($(
+        impl<const L: usize> Field for Simd<portable_simd::Simd<$elt, L>>
+        {}
+
+        impl<const L: usize> SimdRealField for Simd<portable_simd::Simd<$elt, L>> {
             #[inline(always)]
             fn simd_atan2(self, other: Self) -> Self {
                 self.zip_map_lanes(other, |a, b| a.atan2(b))
@@ -799,7 +912,8 @@ macro_rules! impl_float_simd (
             }
         }
 
-        impl SimdComplexField for Simd<$t> {
+
+        impl<const L: usize> SimdComplexField for Simd<portable_simd::Simd<$elt, L>> {
             type SimdRealField = Self;
 
             #[inline(always)]
@@ -1060,11 +1174,12 @@ macro_rules! impl_float_simd (
             }
         }
 
+
         // NOTE: most of the impls in there are copy-paste from the implementation of
         // ComplexField for num_complex::Complex. Unfortunately, we can't reuse the implementations
         // so easily.
-        impl SimdComplexField for num_complex::Complex<Simd<$t>> {
-            type SimdRealField = Simd<$t>;
+        impl<const L: usize> SimdComplexField for num_complex::Complex<Simd<portable_simd::Simd<$elt, L>>> {
+            type SimdRealField = Simd<portable_simd::Simd<$elt, L>>;
 
             #[inline(always)]
             fn simd_horizontal_sum(self) -> Self::Element {
@@ -1175,8 +1290,8 @@ macro_rules! impl_float_simd (
 
             #[inline]
             fn simd_exp2(self) -> Self {
-                let _2 = Simd::<$t>::one() + Simd::<$t>::one();
-                num_complex::Complex::new(_2, Simd::<$t>::zero()).simd_powc(self)
+                let _2 = Simd::<portable_simd::Simd<$elt, L>>::one() + Simd::<portable_simd::Simd<$elt, L>>::one();
+                num_complex::Complex::new(_2, Simd::<portable_simd::Simd<$elt, L>>::zero()).simd_powc(self)
             }
 
             #[inline]
@@ -1191,26 +1306,26 @@ macro_rules! impl_float_simd (
 
             #[inline]
             fn simd_log2(self) -> Self {
-                let _2 = Simd::<$t>::one() + Simd::<$t>::one();
+                let _2 = Simd::<portable_simd::Simd<$elt, L>>::one() + Simd::<portable_simd::Simd<$elt, L>>::one();
                 self.simd_log(_2)
             }
 
             #[inline]
             fn simd_log10(self) -> Self {
-                let _10 = Simd::<$t>::from_subset(&10.0f64);
+                let _10 = Simd::<portable_simd::Simd<$elt, L>>::from_subset(&10.0f64);
                 self.simd_log(_10)
             }
 
             #[inline]
             fn simd_cbrt(self) -> Self {
-                let one_third = Simd::<$t>::from_subset(&(1.0 / 3.0));
+                let one_third = Simd::<portable_simd::Simd<$elt, L>>::from_subset(&(1.0 / 3.0));
                 self.simd_powf(one_third)
             }
 
             #[inline]
             fn simd_powi(self, n: i32) -> Self {
                 // TODO: is there a more accurate solution?
-                let n = Simd::<$t>::from_subset(&(n as f64));
+                let n = Simd::<portable_simd::Simd<$elt, L>>::from_subset(&(n as f64));
                 self.simd_powf(n)
             }
 
@@ -1255,7 +1370,7 @@ macro_rules! impl_float_simd (
             #[inline]
             fn simd_sqrt(self) -> Self {
                 // formula: sqrt(r e^(it)) = sqrt(r) e^(it/2)
-                let two = Simd::<$t>::one() + Simd::<$t>::one();
+                let two = Simd::<portable_simd::Simd<$elt, L>>::one() + Simd::<portable_simd::Simd<$elt, L>>::one();
                 let (r, theta) = self.simd_to_polar();
                 simd_complex_from_polar(r.simd_sqrt(), theta / two)
             }
@@ -1276,7 +1391,7 @@ macro_rules! impl_float_simd (
 
             /// Returns the logarithm of `self` with respect to an arbitrary base.
             #[inline]
-            fn simd_log(self, base: Simd<$t>) -> Self {
+            fn simd_log(self, base: Simd<portable_simd::Simd<$elt, L>>) -> Self {
                 // formula: log_y(x) = log_y(ρ e^(i θ))
                 // = log_y(ρ) + log_y(e^(i θ)) = log_y(ρ) + ln(e^(i θ)) / ln(y)
                 // = log_y(ρ) + i θ / ln(y)
@@ -1399,9 +1514,9 @@ macro_rules! impl_float_simd (
                 let two = one + one;
 
                 if self == i {
-                    return Self::new(Simd::<$t>::zero(), Simd::<$t>::one() / Simd::<$t>::zero());
+                    return Self::new(Simd::<portable_simd::Simd<$elt, L>>::zero(), Simd::<portable_simd::Simd<$elt, L>>::one() / Simd::<portable_simd::Simd<$elt, L>>::zero());
                 } else if self == -i {
-                    return Self::new(Simd::<$t>::zero(), -Simd::<$t>::one() / Simd::<$t>::zero());
+                    return Self::new(Simd::<portable_simd::Simd<$elt, L>>::zero(), -Simd::<portable_simd::Simd<$elt, L>>::one() / Simd::<portable_simd::Simd<$elt, L>>::zero());
                 }
 
                 ((one + i * self).simd_ln() - (one - i * self).simd_ln()) / (two * i)
@@ -1489,34 +1604,38 @@ macro_rules! impl_float_simd (
                 let one = Self::one();
                 let two = one + one;
                 if self == one {
-                    return Self::new(Simd::<$t>::one() / Simd::<$t>::zero(), Simd::<$t>::zero());
+                    return Self::new(Simd::<portable_simd::Simd<$elt, L>>::one() / Simd::<portable_simd::Simd<$elt, L>>::zero(), Simd::<portable_simd::Simd<$elt, L>>::zero());
                 } else if self == -one {
-                    return Self::new(-Simd::<$t>::one() / Simd::<$t>::zero(), Simd::<$t>::zero());
+                    return Self::new(-Simd::<portable_simd::Simd<$elt, L>>::one() / Simd::<portable_simd::Simd<$elt, L>>::zero(), Simd::<portable_simd::Simd<$elt, L>>::zero());
                 }
                 ((one + self).simd_ln() - (one - self).simd_ln()) / two
             }
         }
+
     )*)
 );
+
+impl_float_simd!(f32; f64;);
 
 #[inline]
 fn simd_complex_from_polar<N: SimdRealField>(r: N, theta: N) -> num_complex::Complex<N> {
     num_complex::Complex::new(r.clone() * theta.clone().simd_cos(), r * theta.simd_sin())
 }
 
-impl_float_simd!(
-    portable_simd::f32x1, f32, portable_simd::i32x1, mask32x1, _0;
-    portable_simd::f32x2, f32, portable_simd::i32x2, mask32x2, _0, _1;
-    portable_simd::f32x4, f32, portable_simd::i32x4, mask32x4, _0, _1, _2, _3;
-    portable_simd::f32x8, f32, portable_simd::i32x8, mask32x8, _0, _1, _2, _3, _4, _5, _6, _7;
-    portable_simd::f32x16, f32, portable_simd::i32x16, mask32x16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
-    portable_simd::f64x1, f64, portable_simd::i64x1, mask64x1, _0;
-    portable_simd::f64x2, f64, portable_simd::i64x2, mask64x2, _0, _1;
-    portable_simd::f64x4, f64, portable_simd::i64x4, mask64x4, _0, _1, _2, _3;
-    portable_simd::f64x8, f64, portable_simd::i64x8, mask64x8, _0, _1, _2, _3, _4, _5, _6, _7;
-);
+////////////////////////////////////////////////////////////////////////
+//               Convenience non-trait implementations                //
+////////////////////////////////////////////////////////////////////////
 
-impl_int_simd!(
+impl_simd_value!(
+    portable_simd::f32x1, f32, mask32x1, _0;
+    portable_simd::f32x2, f32, mask32x2, _0, _1;
+    portable_simd::f32x4, f32, mask32x4, _0, _1, _2, _3;
+    portable_simd::f32x8, f32, mask32x8, _0, _1, _2, _3, _4, _5, _6, _7;
+    portable_simd::f32x16, f32, mask32x16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
+    portable_simd::f64x1, f64, mask64x1, _0;
+    portable_simd::f64x2, f64, mask64x2, _0, _1;
+    portable_simd::f64x4, f64, mask64x4, _0, _1, _2, _3;
+    portable_simd::f64x8, f64, mask64x8, _0, _1, _2, _3, _4, _5, _6, _7;
     portable_simd::i16x1, i16, mask16x1, _0;
     portable_simd::i16x2, i16, mask16x2, _0, _1;
     portable_simd::i16x4, i16, mask16x4, _0, _1, _2, _3;
@@ -1543,9 +1662,6 @@ impl_int_simd!(
     portable_simd::isizex2, isize, masksizex2, _0, _1;
     portable_simd::isizex4, isize, masksizex4, _0, _1, _2, _3;
     portable_simd::isizex8, isize, masksizex8, _0, _1, _2, _3, _4, _5, _6, _7;
-);
-
-impl_uint_simd!(
     portable_simd::u16x1, u16, mask16x1, _0;
     portable_simd::u16x2, u16, mask16x2, _0, _1;
     portable_simd::u16x4, u16, mask16x4, _0, _1, _2, _3;
@@ -1575,32 +1691,13 @@ impl_uint_simd!(
 );
 
 impl_bool_simd!(
-    portable_simd::mask16x1, 1, _0;
-    portable_simd::mask16x2, 2, _0, _1;
-    portable_simd::mask16x4, 4, _0, _1, _2, _3;
-    portable_simd::mask16x8, 8, _0, _1, _2, _3, _4, _5, _6, _7;
-    portable_simd::mask16x16, 16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
-    portable_simd::mask16x32, 32, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31;
-    portable_simd::mask32x1, 1, _0;
-    portable_simd::mask32x2, 2, _0, _1;
-    portable_simd::mask32x4, 4, _0, _1, _2, _3;
-    portable_simd::mask32x8, 8, _0, _1, _2, _3, _4, _5, _6, _7;
-    portable_simd::mask32x16, 16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
-    portable_simd::mask64x1, 1, _0;
-    portable_simd::mask64x2, 2, _0, _1;
-    portable_simd::mask64x4, 4, _0, _1, _2, _3;
-    portable_simd::mask64x8, 8, _0, _1, _2, _3, _4, _5, _6, _7;
-    portable_simd::mask8x1, 1, _0;
-    portable_simd::mask8x2, 2, _0, _1;
-    portable_simd::mask8x4, 4, _0, _1, _2, _3;
-    portable_simd::mask8x8, 8, _0, _1, _2, _3, _4, _5, _6, _7;
-    portable_simd::mask8x16, 16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
-    portable_simd::mask8x32, 32, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31;
-    portable_simd::mask8x64, 64, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63;
-    portable_simd::masksizex1, 1, _0;
-    portable_simd::masksizex2, 2, _0, _1;
-    portable_simd::masksizex4, 4, _0, _1, _2, _3;
-    portable_simd::masksizex8, 8, _0, _1, _2, _3, _4, _5, _6, _7;
+    1, _0;
+    2, _0, _1;
+    4, _0, _1, _2, _3;
+    8, _0, _1, _2, _3, _4, _5, _6, _7;
+    16, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15;
+    32, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31;
+    64, _0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63;
 );
 
 //
